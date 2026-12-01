@@ -18,8 +18,9 @@
 /**
  * Redis client binding for YCSB.
  *
- * All YCSB records are mapped to a Redis *hash field*.  For scanning
- * operations, all keys are saved (by an arbitrary hash) in a sorted set.
+ * All YCSB record fields are mapped to individual Redis keys
+ * ({@code <key>:<field>}).  For scanning operations, all record keys are
+ * saved (by an arbitrary hash) in a sorted set.
  */
 
 package site.ycsb.db;
@@ -34,10 +35,12 @@ import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisCluster;
 import redis.clients.jedis.JedisCommands;
+import redis.clients.jedis.MultiKeyCommands;
 import redis.clients.jedis.Protocol;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.HashSet;
@@ -115,34 +118,55 @@ public class RedisClient extends DB {
     return key.hashCode();
   }
 
+  /*
+   * Flatten a record's fields into a key/value array for MSET, where each
+   * field is stored as its own Redis key: "<key>:<field>".
+   */
+  private static String[] toKeyValueArray(String key,
+      Map<String, ByteIterator> values) {
+    Map<String, String> stringMap = StringByteIterator.getStringMap(values);
+    String[] keyValueArray = new String[stringMap.size() * 2];
+    int i = 0;
+    for (Map.Entry<String, String> entry : stringMap.entrySet()) {
+      keyValueArray[i++] = key + ":" + entry.getKey();
+      keyValueArray[i++] = entry.getValue();
+    }
+    return keyValueArray;
+  }
+
   // XXX jedis.select(int index) to switch to `table`
 
   @Override
   public Status read(String table, String key, Set<String> fields,
       Map<String, ByteIterator> result) {
+    String[] keyArray;
     if (fields == null) {
-      StringByteIterator.putAllAsByteIterators(result, jedis.hgetAll(key));
+      keyArray = ((MultiKeyCommands) jedis).keys(key + ":*")
+          .toArray(new String[0]);
     } else {
-      String[] fieldArray =
-          (String[]) fields.toArray(new String[fields.size()]);
-      List<String> values = jedis.hmget(key, fieldArray);
-
-      Iterator<String> fieldIterator = fields.iterator();
-      Iterator<String> valueIterator = values.iterator();
-
-      while (fieldIterator.hasNext() && valueIterator.hasNext()) {
-        result.put(fieldIterator.next(),
-            new StringByteIterator(valueIterator.next()));
+      keyArray = new String[fields.size()];
+      int i = 0;
+      for (String field : fields) {
+        keyArray[i++] = key + ":" + field;
       }
-      assert !fieldIterator.hasNext() && !valueIterator.hasNext();
     }
+    List<String> values = ((MultiKeyCommands) jedis).mget(keyArray);
+
+    Iterator<String> keyIterator = Arrays.asList(keyArray).iterator();
+    Iterator<String> valueIterator = values.iterator();
+
+    while (keyIterator.hasNext() && valueIterator.hasNext()) {
+      result.put(keyIterator.next(),
+          new StringByteIterator(valueIterator.next()));
+    }
+    assert !keyIterator.hasNext() && !valueIterator.hasNext();
     return result.isEmpty() ? Status.ERROR : Status.OK;
   }
 
   @Override
   public Status insert(String table, String key,
       Map<String, ByteIterator> values) {
-    if (jedis.hmset(key, StringByteIterator.getStringMap(values))
+    if (((MultiKeyCommands) jedis).mset(toKeyValueArray(key, values))
         .equals("OK")) {
       jedis.zadd(INDEX_KEY, hash(key), key);
       return Status.OK;
@@ -152,14 +176,18 @@ public class RedisClient extends DB {
 
   @Override
   public Status delete(String table, String key) {
-    return jedis.del(key) == 0 && jedis.zrem(INDEX_KEY, key) == 0 ? Status.ERROR
+    String[] keyArray = ((MultiKeyCommands) jedis).keys(key + ":*")
+        .toArray(new String[0]);
+    long deleted =
+        keyArray.length == 0 ? 0 : ((MultiKeyCommands) jedis).del(keyArray);
+    return deleted == 0 && jedis.zrem(INDEX_KEY, key) == 0 ? Status.ERROR
         : Status.OK;
   }
 
   @Override
   public Status update(String table, String key,
       Map<String, ByteIterator> values) {
-    return jedis.hmset(key, StringByteIterator.getStringMap(values))
+    return ((MultiKeyCommands) jedis).mset(toKeyValueArray(key, values))
         .equals("OK") ? Status.OK : Status.ERROR;
   }
 

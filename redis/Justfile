@@ -1,0 +1,60 @@
+# YCSB experiment against Redis. Run from the redis/ directory, e.g.:
+#   just up
+#   just experiment
+#   just experiment workload=workloads/workloadb
+
+YCSB_HOME  := ".."
+REDIS_HOST := "127.0.0.1"
+REDIS_PORT := "6379"
+WORKLOAD   := "workloads/workloada"
+RECORDCOUNT := "10000"
+THREADS    := "4"
+
+# List available recipes
+default:
+    @just --list
+
+# Start the Redis container and wait until it is healthy
+up:
+    docker compose up -d --wait
+
+# Stop and remove the Redis container
+down:
+    docker compose down
+
+# Stop the container and delete all data
+down-v:
+    docker compose down -v
+
+# Flush all keys from Redis (between two runs)
+flush:
+    docker compose exec -T redis redis-cli flushall
+
+# Follow Redis logs
+logs:
+    docker compose logs -f redis
+
+# Build the YCSB redis binding (from the repo root)
+build:
+    cd {{YCSB_HOME}} && mvn -pl site.ycsb:redis-binding -am clean package -DskipTests
+
+# Load data into Redis
+load workload=WORKLOAD:
+    cd {{YCSB_HOME}} && ./bin/ycsb load redis -s \
+        -P {{workload}} \
+        -p "redis.host={{REDIS_HOST}}" \
+        -p "redis.port={{REDIS_PORT}}" \
+        -p "recordcount={{RECORDCOUNT}}"
+
+# Run the benchmark against Redis
+run workload=WORKLOAD:
+    cd {{YCSB_HOME}} && ./bin/ycsb run redis -s \
+        -P {{workload}} \
+        -p "redis.host={{REDIS_HOST}}" \
+        -p "redis.port={{REDIS_PORT}}" \
+        -p "recordcount={{RECORDCOUNT}}" \
+        -p "threadcount={{THREADS}}"
+
+# Full experiment: start Redis, build the binding, load, then run
+experiment workload=WORKLOAD: up build (load workload) (run workload)
+    @echo "Experiment finished (workload={{workload}})"
