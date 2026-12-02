@@ -34,6 +34,9 @@ public class InfluxDBClient extends DB {
     private boolean _debug = false;
     private InfluxDB client;
     private boolean batch = false;
+    private int batchActions = 1; // flush after this many points
+    private int batchFlushMs = 1000; // or after this many milliseconds
+    private String retentionPolicy = "autogen"; // InfluxDB 0.9 used "default", 1.x uses "autogen"
     private boolean groupBy = true;
     private boolean test = false;
     private String valueFieldName = "value"; // in which field should the value be?
@@ -47,6 +50,9 @@ public class InfluxDBClient extends DB {
         try {
             test = Boolean.parseBoolean(getProperties().getProperty("test", "false"));
             batch = Boolean.parseBoolean(getProperties().getProperty("batch", "false"));
+            batchActions = Integer.parseInt(getProperties().getProperty("batchactions", String.valueOf(batchActions)));
+            batchFlushMs = Integer.parseInt(getProperties().getProperty("batchflushms", String.valueOf(batchFlushMs)));
+            retentionPolicy = getProperties().getProperty("retentionpolicy", retentionPolicy);
             if (!getProperties().containsKey("port") && !test) {
                 throw new DBException("No port given, abort.");
             }
@@ -68,7 +74,7 @@ public class InfluxDBClient extends DB {
                     this.client = this.client.setLogLevel(InfluxDB.LogLevel.FULL);
                 }
                 if (this.batch) {
-                    this.client = this.client.enableBatch(10, 1000, TimeUnit.MILLISECONDS);
+                    this.client = this.client.enableBatch(batchActions, batchFlushMs, TimeUnit.MILLISECONDS);
                 }
                 this.client.ping();
             }
@@ -305,8 +311,7 @@ public class InfluxDBClient extends DB {
             if (test) {
                 return SUCCESS;
             }
-            // "default" = retentionPolicy
-            this.client.write(this.dbName, "default", pb.build());
+            this.client.write(this.dbName, retentionPolicy, pb.build());
             return SUCCESS;
 
         } catch (Exception e) {
