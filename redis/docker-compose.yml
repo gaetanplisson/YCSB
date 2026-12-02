@@ -12,3 +12,14 @@ services:
       timeout: 3s
       retries: 15
       start_period: 2s
+
+  # YCSB itself runs in a container, built from the repo root.
+  # Usage: docker compose run --rm ycsb <load|run> redis -s -P workloads/workloada -p redis.host=redis
+  ycsb:
+    build:
+      context: ..
+      dockerfile: redis/Dockerfile
+    image: ycsb-redis-bench:latest
+    depends_on:
+      redis:
+        condition: service_healthy
